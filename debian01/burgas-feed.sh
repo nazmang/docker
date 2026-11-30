@@ -55,7 +55,7 @@ USER_AGENT="${USER_AGENT:-Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KH
 # fetched: the feed decides which URLs we GET, so it must not point us elsewhere.
 ENRICH="${ENRICH:-1}"
 ARTICLE_PREFIX="${ARTICLE_PREFIX:-https://www.burgas.bg/}"
-# Page layout: burgas (<div id="content">) or varna (<div class="news-view"> up to "content-right").
+# Page layout: burgas (<div id="content">) or varna (<div class="line-height"> in <div class="news-view">).
 export EXTRACTOR="${EXTRACTOR:-burgas}"
 # Text of an anti-bot check page (case-insensitive). Such a page is a refusal, not an article.
 ANTIBOT_MARKER="${ANTIBOT_MARKER:-SuperJS}"
@@ -136,26 +136,24 @@ class Content(HTMLParser):
             self.out.append(data)
 
 class VarnaNews(Content):
-    """Text of <div class="news-view"> up to <div class="content-right"> (live.varna.bg)."""
+    """Article body of live.varna.bg: <div class="line-height"> inside <div class="news-view">.
+    Photos, download links, title, date and share buttons sit outside it."""
+    def __init__(self):
+        super().__init__()
+        self.in_view = False
     def handle_starttag(self, tag, attrs):
         if self.done:
             return
         classes = (dict(attrs).get("class") or "").split()
-        if tag == "div" and "content-right" in classes and self.depth:
-            self.done = True
-            return
         if self.depth == 0:
             if tag == "div" and "news-view" in classes:
+                self.in_view = True
+            elif tag == "div" and "content-right" in classes:
+                self.in_view = False
+            elif tag == "div" and self.in_view and "line-height" in classes:
                 self.depth = 1
             return
         super().handle_starttag(tag, attrs)
-
-# "Download image / share" block near the top of a varna.bg article (first 1000 chars only).
-VARNA_JUNK = re.compile(r"Изтегли изображение\b.{0,600}?\bСподели\b\s*", re.S)
-
-def unjunk(text):
-    m = VARNA_JUNK.search(text)
-    return tidy(text[:m.start()] + text[m.end():]) if m and m.start() < 1000 else text
 
 def tidy(text):
     lines = [re.sub(r"[ \t\r\f\v\xa0]+", " ", l).strip() for l in text.split("\n")]
@@ -195,7 +193,7 @@ elif cmd == "extract":
     p = VarnaNews() if varna else Content()
     p.feed(open(sys.argv[2], encoding="utf-8", errors="replace").read())
     text = tidy("".join(p.out))
-    print(unjunk(text) if varna else text)
+    print(text)
 elif cmd == "apply":
     feed, cache, limit, out = sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
     tree = ET.parse(feed)

@@ -9,7 +9,8 @@
 # records the PUT so the test can check the signature header, the content type
 # and that the secret never shows up in the script's output), plus article pages
 # for the full-text step (a good one, a long one, a 403, one with no text), and
-# a second page layout and a check page that must count as a refusal.
+# a second page layout (trimmed real page, text replaced) and a check page that must
+# count as a refusal.
 
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -46,12 +47,20 @@ PAGES = {
 }
 SUPERJS = b'<!DOCTYPE html><html><head><title>SuperJS check</title><script>var c=1;</script></head><body>Checking your browser</body></html>'
 def vpage(body):
-    return ('<html><body><div class="header">Община Варна</div><div class="news-view">'
-            '<h1>Заглавие</h1><div class="tools">Изтегли изображение: <a href="#">jpg</a> Сподели</div>'
-            f'{body}<div class="content-right"><h3>Още новини</h3><p>друга новина</p></div></div>'
-            '<div class="footer">footer text</div></body></html>').encode()
+    # Trimmed skeleton of a real live.varna.bg article page (30.11.2026), text replaced.
+    return ('<html><body><div class="main-bg-color"><div class="content"><div class="content-left">'
+            '<div class="news-view"><div class="news-pics"><a href="#"><img src="x.jpg" alt="" /></a>'
+            '<div class="download">Изтегли изображение: <a href="#" download="x.jpg">[1]</a>&nbsp;</div></div>'
+            '<h2>Заглавие на новината</h2><div class="date">30.11.2026 | 11:12</div>'
+            '<div class="share"><label>Сподели</label><div class="share-buttons">'
+            '<script type="text/javascript">var addthis = 1;</script></div></div><div class="clear-right"></div>'
+            f'<div class="line-height">{body}</div><div id="newsRating"></div>'
+            '<div class="share"><label>Сподели</label></div></div>'
+            '<div class="one-current"><h3><a href="#">Друга новина</a></h3><span class="date">12.08.2025</span></div>'
+            '</div><div class="content-right"><div class="right-block">Още новини</div></div></div></div></body></html>').encode()
 VPAGES = {
-    "/v/full": (200, vpage("<p>Текст на новината от Варна, " + "още текст " * 30 + "</p>")),
+    "/v/full": (200, vpage('<p style="text-align: justify;">Текст на новината от Варна, ' + "още текст " * 30
+                           + '</p>&#13;\n<p style="text-align: justify;"> </p>&#13;\n<p>Последен абзац.</p>')),
     "/v/superjs": (200, SUPERJS),
     "/v/after": (200, vpage("<p>не трябва да се тегли</p>")),
 }
@@ -207,15 +216,15 @@ out=$(FEED_URL=$base/venrich TARGET_URL=$base/feeds/varna.xml CREDENTIALS_DIRECT
 [[ $got == 0 && $out == *"varna-feed: full text: 1 items, 2 pages fetched"* ]] \
     && ok "varna: exit 0, log prefix, 1 item" || fail "varna: exit $got: $out"
 d=$(desc /v/full)
-[[ $d == "Заглавие"*"Текст на новината от Варна"* && $d != *Изтегли* && $d != *Сподели* && $d != *"Още новини"* \
-   && $d != *footer* && $d != *"Община Варна"* ]] \
-    && ok "varna: text of news-view, no download/share block, no content-right" || fail "varna: description: $d"
+[[ $d == "Текст на новината от Варна"*"Последен абзац." && $d != *Изтегли* && $d != *Сподели* && $d != *Заглавие* \
+   && $d != *11:12* && $d != *addthis* && $d != *"Друга новина"* && $d != *"Още новини"* ]] \
+    && ok "varna: only the article body (div.line-height)" || fail "varna: description: $d"
 [[ $(desc /v/superjs) == Тизер* ]] && ok "varna: anti-bot page keeps the teaser" || fail "varna: superjs: $(desc /v/superjs)"
 [[ $(find "$work/vstate" -type f ! -name '*.fail' | wc -l) == 1 ]] \
     && ok "varna: anti-bot page is not cached" || fail "varna: cache: $(ls "$work/vstate")"
 [[ $(gets /v/after) == 0 && $out == *"anti-bot check (SuperJS)"* ]] \
     && ok "varna: no more pages after an anti-bot page" || fail "varna: fetched /v/after: $out"
-grep -q '^Authorization: AWS4' "$work/put.headers" && [[ $(desc /v/full) == Заглавие* ]] \
+grep -q '^Authorization: AWS4' "$work/put.headers" && [[ $(desc /v/full) == Текст* ]] \
     && ok "varna: uploaded" || fail "varna: upload"
 
 # --- metric name ---
