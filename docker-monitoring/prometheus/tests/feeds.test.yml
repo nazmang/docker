@@ -1,0 +1,20 @@
+# promtool test rules feeds.test.yml
+# (run from this directory: cd docker-monitoring/prometheus/tests).
+rule_files: [../rules/feeds.rules.yml]
+evaluation_interval: 1m
+tests:
+# Burgas fresh every 15 min; Varna stops updating at t=0 (value 0 = epoch 0 + offset below).
+- interval: 1m
+  input_series:
+  # value = time of the last success; burgas keeps up with the clock, varna is stuck at 0
+  - {series: 'burgas_feed_last_success_timestamp_seconds{host="debian01"}', values: '0+60x120'}
+  - {series: 'varna_feed_last_success_timestamp_seconds{host="debian01"}', values: '0x120'}
+  alert_rule_test:
+  - {eval_time: 65m, alertname: FeedMirrorStale, exp_alerts: []}
+  - eval_time: 75m
+    alertname: FeedMirrorStale
+    exp_alerts:
+    - exp_labels: {severity: warning, category: availability, team: platform, host: debian01, feed: varna}
+      exp_annotations:
+        summary: "Зеркало ленты varna не обновлялось больше часа"
+        description: "debian01 1h 15m 0s не может положить feeds/varna.xml в бакет; n8n читает старую копию. Причина: journalctl -u varna-feed -n 30 на debian01 (fetch 2, invalid/anti-bot 3, upload 4, config 5)."

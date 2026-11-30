@@ -1,0 +1,34 @@
+[Unit]
+Description=Mirror the Varna municipality news RSS into the bucket
+Documentation=https://github.com/nazmang/docker/blob/master/debian01/README.md#varna-news-feed-mirror
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Same script as Burgas, Varna settings. Plain RSS client agent.
+Environment=FEED_NAME=varna
+Environment=FEED_URL=https://varna.bg/bg/rss
+Environment=TARGET_URL=https://bg-coast-assets.srvx.cc/bg-coast-news-assets/feeds/varna.xml
+Environment=ARTICLE_PREFIX=http://live.varna.bg/
+Environment=EXTRACTOR=varna
+Environment=USER_AGENT=rss-reader/1.0
+ExecStart=/usr/local/bin/burgas-feed.sh
+# The S3 key (PutObject only): root:root 600 on disk, handed to the run as
+# $CREDENTIALS_DIRECTORY/credentials, readable only by this unit's dynamic user.
+LoadCredential=credentials:/etc/burgas-feed/credentials
+DynamicUser=yes
+# Full-text cache (one file per article), /var/lib/varna-feed, writable by the dynamic user.
+StateDirectory=varna-feed
+# feed 30 s + up to 20 article pages x (15 s + 2 s pause) + upload 60 s = 430 s worst case;
+# a hung run must not overlap the next tick
+TimeoutStartSec=600
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+# AF_UNIX: name resolution through nss-resolve/varlink needs it
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Prometheus textfile metric, written as root ("+") and only after a successful run:
+# the dynamic user cannot write there, and a failed run must leave the old timestamp
+# so an alert on its age fires. Skipped quietly when node_exporter is not installed.
+ExecStartPost=+/usr/local/bin/burgas-feed.sh --write-metric
