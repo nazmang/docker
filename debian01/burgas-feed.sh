@@ -35,19 +35,30 @@
 #   burgas-feed.sh --write-metric  write the success timestamp for node_exporter's textfile
 #                                collector (the unit runs it as root after a successful run)
 #
+# Other feeds (Varna) run the same script from their own unit with FEED_NAME, FEED_URL,
+# TARGET_URL, ARTICLE_PREFIX, EXTRACTOR and USER_AGENT set; the defaults are Burgas.
+# An anti-bot page (ANTIBOT_MARKER in a 200 HTML answer) counts as a refusal, like 403:
+# never cached, never put into <description>, no more pages this run.
+#
 # Exit codes: 0 ok, 2 fetch failed, 3 feed invalid, 4 upload failed, 5 config error.
 
 set -uo pipefail
 
+# Name of the feed: log prefix, metric and textfile names.
+FEED_NAME="${FEED_NAME:-burgas}"
 FEED_URL="${FEED_URL:-https://www.burgas.bg/bg/rss/news}"
 TARGET_URL="${TARGET_URL:-https://bg-coast-assets.srvx.cc/bg-coast-news-assets/feeds/burgas.xml}"
 # A browser-like agent: Cloudflare challenges default curl agents more eagerly.
-TEXTFILE="${TEXTFILE:-/var/lib/node_exporter/textfile/burgas_feed.prom}"
+TEXTFILE="${TEXTFILE:-/var/lib/node_exporter/textfile/${FEED_NAME}_feed.prom}"
 USER_AGENT="${USER_AGENT:-Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36}"
 # Full text. ENRICH=0 mirrors the feed as is. Only links under ARTICLE_PREFIX are
 # fetched: the feed decides which URLs we GET, so it must not point us elsewhere.
 ENRICH="${ENRICH:-1}"
 ARTICLE_PREFIX="${ARTICLE_PREFIX:-https://www.burgas.bg/}"
+# Page layout: burgas (<div id="content">) or varna (<div class="line-height"> in <div class="news-view">).
+export EXTRACTOR="${EXTRACTOR:-burgas}"
+# Text of an anti-bot check page (case-insensitive). Such a page is a refusal, not an article.
+ANTIBOT_MARKER="${ANTIBOT_MARKER:-SuperJS}"
 MAX_ARTICLES="${MAX_ARTICLES:-20}"
 MAX_CHARS="${MAX_CHARS:-3500}"
 # A page that failed this many times (403, 5xx, timeout) is not fetched again.
@@ -58,11 +69,11 @@ PAUSE_JITTER_MS="${PAUSE_JITTER_MS:-1000}"
 # Without StateDirectory= (a manual --dry-run) the cache lives only for this run.
 CACHE_DIR="${CACHE_DIR:-${STATE_DIRECTORY:-}}"
 
-log() { printf 'burgas-feed: %s\n' "$*" >&2; }
+log() { printf '%s-feed: %s\n' "$FEED_NAME" "$*" >&2; }
 
 # feedtool list FEED CACHE PREFIX MAX    - print "key<TAB>link" of up to MAX items with no cached text,
 #                                          ones that failed before last, ones that failed MAX_FAILS times never
-# feedtool extract PAGE                  - print the article text of an HTML page
+# feedtool extract PAGE                  - print the article text of an HTML page ($EXTRACTOR layout)
 # feedtool apply FEED CACHE MAXCHARS OUT - write FEED with cached texts as descriptions to OUT,
 #                                          print how many items got the full text
 feedtool() {
@@ -124,6 +135,26 @@ class Content(HTMLParser):
         if self.depth and not self.done and self.skip_at is None and not self.raw:
             self.out.append(data)
 
+class VarnaNews(Content):
+    """Article body of live.varna.bg: <div class="line-height"> inside <div class="news-view">.
+    Photos, download links, title, date and share buttons sit outside it."""
+    def __init__(self):
+        super().__init__()
+        self.in_view = False
+    def handle_starttag(self, tag, attrs):
+        if self.done:
+            return
+        classes = (dict(attrs).get("class") or "").split()
+        if self.depth == 0:
+            if tag == "div" and "news-view" in classes:
+                self.in_view = True
+            elif tag == "div" and "content-right" in classes:
+                self.in_view = False
+            elif tag == "div" and self.in_view and "line-height" in classes:
+                self.depth = 1
+            return
+        super().handle_starttag(tag, attrs)
+
 def tidy(text):
     lines = [re.sub(r"[ \t\r\f\v\xa0]+", " ", l).strip() for l in text.split("\n")]
     text = "\n".join(lines)
@@ -158,9 +189,11 @@ if cmd == "list":
     for fails, k, link in sorted(todo, key=lambda t: t[0])[:limit]:
         print(f"{k}\t{link}")
 elif cmd == "extract":
-    p = Content()
+    varna = os.environ.get("EXTRACTOR", "burgas") == "varna"
+    p = VarnaNews() if varna else Content()
     p.feed(open(sys.argv[2], encoding="utf-8", errors="replace").read())
-    print(tidy("".join(p.out)))
+    text = tidy("".join(p.out))
+    print(text)
 elif cmd == "apply":
     feed, cache, limit, out = sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
     tree = ET.parse(feed)
@@ -212,6 +245,10 @@ enrich() {
             failed "$k"; break
         fi
         [[ $code == 200 ]] || { log "full text: HTTP $code on $link, keeping the teaser"; failed "$k"; continue; }
+        if grep -qiF -- "$ANTIBOT_MARKER" "$page"; then
+            log "full text: anti-bot check ($ANTIBOT_MARKER) on $link, no more pages this run"
+            failed "$k"; break
+        fi
         # Cached even when empty: a page with no #content will not grow one, so it is not fetched again.
         text=$(feedtool extract "$page") || { log "full text: cannot parse $link"; continue; }
         printf '%s\n' "$text" > "$cache/$k.tmp" && mv "$cache/$k.tmp" "$cache/$k"
@@ -262,10 +299,12 @@ case "${1:-}" in
     --write-metric)
         # Skipped quietly when node_exporter is not installed, like host-health.sh.
         [[ -d "$(dirname "$TEXTFILE")" ]] || exit 0
+        [[ $FEED_NAME =~ ^[a-z][a-z0-9_]*$ ]] || { log "FEED_NAME must be [a-z][a-z0-9_]*"; exit 5; }
+        m=${FEED_NAME}_feed_last_success_timestamp_seconds
         printf '%s\n' \
-            '# HELP burgas_feed_last_success_timestamp_seconds Last successful mirror of the Burgas RSS.' \
-            '# TYPE burgas_feed_last_success_timestamp_seconds gauge' \
-            "burgas_feed_last_success_timestamp_seconds $(date +%s)" > "$TEXTFILE.tmp" && mv "$TEXTFILE.tmp" "$TEXTFILE"
+            "# HELP $m Last successful mirror of the $FEED_NAME RSS." \
+            "# TYPE $m gauge" \
+            "$m $(date +%s)" > "$TEXTFILE.tmp" && mv "$TEXTFILE.tmp" "$TEXTFILE"
         exit ;;
     "") ;;
     *) log "unknown argument: $1"; exit 5 ;;
@@ -285,6 +324,7 @@ fi
 
 # --- validate ------------------------------------------------------------------
 if ! reason=$(validate "$tmp" 2>&1); then
+    grep -qiF -- "$ANTIBOT_MARKER" "$tmp" && reason="anti-bot check ($ANTIBOT_MARKER): $reason"
     log "feed rejected: $reason; keeping the previous copy"
     exit 3
 fi

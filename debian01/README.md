@@ -218,10 +218,39 @@ debian01's `/tmp` or any shell history):
 After a successful run the unit writes
 `burgas_feed_last_success_timestamp_seconds` to
 `/var/lib/node_exporter/textfile/burgas_feed.prom` (skipped while that
-directory does not exist); alert on its age, not on single failed runs.
+directory does not exist); `FeedMirrorStale` alerts on its age, not on single
+failed runs.
 
 Tests (no root, no bucket): `bash debian01/burgas-feed.test.sh`, plus the real
 feed with `LIVE=1`.
+
+## Varna news feed mirror
+
+`varna-feed.service` + `.timer` run the same `burgas-feed.sh` for
+`https://varna.bg/bg/rss` into `feeds/varna.xml`, every 15 minutes. Settings
+are in the unit's `Environment=`:
+
+- `FEED_NAME=varna`: log prefix, metric `varna_feed_last_success_timestamp_seconds`,
+  textfile `varna_feed.prom`.
+- `EXTRACTOR=varna`: page layout for the full text; `ARTICLE_PREFIX=http://live.varna.bg/`.
+- `USER_AGENT=rss-reader/1.0`.
+- A 200 HTML answer containing `ANTIBOT_MARKER` is treated like a 403: the feed
+  keeps its last good copy (exit 3), an article keeps its teaser and is not cached.
+
+Same credentials file as Burgas. Install:
+
+```bash
+sudo install -m 755 burgas-feed.sh /usr/local/bin/burgas-feed.sh
+sudo install -m 644 varna-feed.service varna-feed.timer /etc/systemd/system/
+sudo env FEED_NAME=varna FEED_URL=https://varna.bg/bg/rss ARTICLE_PREFIX=http://live.varna.bg/ \
+     EXTRACTOR=varna USER_AGENT=rss-reader/1.0 /usr/local/bin/burgas-feed.sh --dry-run
+sudo systemctl daemon-reload
+sudo systemctl enable --now varna-feed.timer
+journalctl -u varna-feed -n 20 --no-pager
+```
+
+Alert: `FeedMirrorStale` (`docker-monitoring/prometheus/rules/feeds.rules.yml`),
+last success of any feed older than an hour.
 
 ## PostgreSQL dumps off-site
 

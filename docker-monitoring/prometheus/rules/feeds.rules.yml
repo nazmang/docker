@@ -1,0 +1,33 @@
+###############################################################################
+# News feed mirrors on debian01 (debian01/burgas-feed.sh, one unit per feed).
+#
+# Each successful run writes <feed>_feed_last_success_timestamp_seconds to the
+# node_exporter textfile collector. The timer runs every 15 minutes; a single
+# failed run is normal (the site was slow, a page timed out), so the alert is on
+# the age of the last success, not on failures. n8n keeps reading the last good
+# copy meanwhile, so a stale feed means "no new local news", not broken data.
+# A feed whose metric is gone entirely is covered by Debian01MetricsMissing
+# (whole host) - a unit that never succeeded once has no metric to age.
+###############################################################################
+groups:
+
+- name: feed_mirrors
+  rules:
+
+  - alert: FeedMirrorStale
+    # 1h = four missed runs in a row. The usual cause is the site answering
+    # the home IP with an anti-bot page too: journalctl -u <feed>-feed says
+    # "anti-bot check" then, and there is nothing to fix on our side.
+    expr: |
+      time() - label_replace(
+        {__name__=~"[a-z][a-z0-9_]*_feed_last_success_timestamp_seconds", host="debian01"},
+        "feed", "$1", "__name__", "(.+)_feed_last_success_timestamp_seconds"
+      ) > 3600
+    for: 10m
+    labels:
+      severity: warning
+      category: availability
+      team: platform
+    annotations:
+      summary: "Зеркало ленты {{ $labels.feed }} не обновлялось больше часа"
+      description: "debian01 {{ $value | humanizeDuration }} не может положить feeds/{{ $labels.feed }}.xml в бакет; n8n читает старую копию. Причина: journalctl -u {{ $labels.feed }}-feed -n 30 на debian01 (fetch 2, invalid/anti-bot 3, upload 4, config 5)."

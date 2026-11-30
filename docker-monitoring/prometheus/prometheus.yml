@@ -17,6 +17,7 @@ rule_files:
   - "rules/lvm.rules.yml"
   - "rules/veeam.rules.yml"
   - "rules/debian01.rules.yml"
+  - "rules/feeds.rules.yml"
   - "rules/alertmanager.rules.yml"
   - "rules/pgdump.rules.yml"
   - "rules/pg01.rules.yml"
