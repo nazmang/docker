@@ -1,0 +1,36 @@
+[Unit]
+Description=Pull dkr03's Forgejo dumps off-site, encrypted with age
+Documentation=https://github.com/nazmang/docker/blob/master/debian01/README.md#forgejo-dumps-off-site
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/forgejo-offsite.sh
+# A fixed user, not DynamicUser: it owns the big_pool dataset the copies live in.
+User=forgejooffsite
+Group=forgejooffsite
+Environment=FORGEJO_OFFSITE_HOST=forgejooffsite@10.164.1.107
+Environment=FORGEJO_OFFSITE_DIR=/big_pool/forgejo-offsite
+Environment=FORGEJO_OFFSITE_KEEP_DAYS=30
+# The same age recipient as the argocd-apps and docker SOPS files. Public key;
+# the private one is not on this host.
+Environment=FORGEJO_OFFSITE_AGE_RECIPIENT=age1wp7n5rlrjdqjx7hpkfv35ejwauuggyncl0cu4zllcq59a696sudqnucqfe
+# ssh key (forced to forgejo-backup-serve.sh on dkr03) and the pinned dkr03 host key:
+# root:root 600 on disk, readable only by this unit as $CREDENTIALS_DIRECTORY/*.
+LoadCredential=ssh_key:/etc/forgejo-offsite/ssh_key
+LoadCredential=known_hosts:/etc/forgejo-offsite/known_hosts
+# First run pulls the 7 dumps kept on dkr03; later runs one night's worth.
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=strict
+ReadWritePaths=/big_pool/forgejo-offsite
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Metric written as root ("+"), only after a successful run: a failed run leaves
+# the old timestamp so the age alert fires.
+ExecStartPost=+/usr/local/bin/forgejo-offsite.sh --write-metric

@@ -293,5 +293,37 @@ As root (`age` from Debian 12's archive):
     systemctl start pg-offsite.service && journalctl -u pg-offsite -n 30   # first pull: ~2.3 GB
     systemctl enable --now pg-offsite.timer
 
+## Forgejo dumps off-site
+
+`forgejo-offsite.sh` + `forgejo-offsite.{service,timer}`: once a day this host
+pulls the Forgejo dumps that dkr03 keeps on its encrypted volume and holds them
+for 30 days in `/big_pool/forgejo-offsite`, encrypted with age. The same design
+as the PostgreSQL copy above (pull, read-only forced command, age on arrival,
+sha256 compared); the backup layers: `docker-forgejo/README.md`.
+
+- **Metric:** `forgejo_backup_offsite_newest_dump_timestamp_seconds` — when the
+  newest copy held here was taken on dkr03.
+
+### Install
+
+As root (`age` is already installed for pg-offsite):
+
+    useradd --system --no-create-home --shell /usr/sbin/nologin forgejooffsite
+    zfs create -o compression=off big_pool/forgejo-offsite   # dumps are gzip already
+    chown forgejooffsite:forgejooffsite /big_pool/forgejo-offsite; chmod 700 /big_pool/forgejo-offsite
+
+    install -d -m 700 /etc/forgejo-offsite
+    ssh-keygen -t ed25519 -N '' -C forgejo-offsite@debian01 -f /etc/forgejo-offsite/ssh_key
+    cat /etc/forgejo-offsite/ssh_key.pub     # -> authorized_keys of forgejooffsite on dkr03
+    ssh-keyscan -t ed25519 10.164.1.107 > /etc/forgejo-offsite/known_hosts
+    ssh-keygen -lf /etc/forgejo-offsite/known_hosts   # compare with dkr03's own fingerprint
+    chmod 600 /etc/forgejo-offsite/*
+
+    install -m 755 forgejo-offsite.sh /usr/local/bin/
+    install -m 644 forgejo-offsite.service forgejo-offsite.timer /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl start forgejo-offsite.service && journalctl -u forgejo-offsite -n 30
+    systemctl enable --now forgejo-offsite.timer
+
 Test without root: `docker-postgres-backup/pg-backup.test.sh` covers this script
 with a stand-in for ssh.

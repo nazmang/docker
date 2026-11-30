@@ -1,0 +1,5 @@
+# /etc/cron.d/forgejo-backup on dkr03. dkr03 runs in UTC.
+# 01:40 UTC (03:40 Sofia): quiet hours, before debian01 pulls at 07:45 Sofia.
+40 1 * * * root FORGEJO_BACKUP_GROUP=forgejooffsite /usr/local/bin/forgejo-backup.sh >> /var/log/forgejo-backup.log 2>&1
+# Sunday 02:20 UTC: restore that night's dump into a throwaway Forgejo and fsck it.
+20 2 * * 0 root /usr/local/bin/forgejo-backup.sh --restore-test >> /var/log/forgejo-backup.log 2>&1

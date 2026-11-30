@@ -1,0 +1,12 @@
+[Unit]
+Description=Pull dkr03's Forgejo dumps off-site daily
+
+[Timer]
+# forgejo-backup.sh runs at 01:40 UTC (03:40 Sofia).
+# 07:45 Sofia: after it, and not on top of pg-offsite at 07:15.
+OnCalendar=*-*-* 07:45:00 Europe/Sofia
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

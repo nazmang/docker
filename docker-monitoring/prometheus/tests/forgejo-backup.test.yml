@@ -1,0 +1,42 @@
+# promtool test rules forgejo-backup.test.yml
+# (run from this directory: cd docker-monitoring/prometheus/tests).
+rule_files: [../rules/backup.rules.yml]
+evaluation_interval: 1m
+tests:
+# The dump stops at t=0 (timestamp stuck at 0); 26 h later plus 30 m it fires.
+- interval: 1m
+  input_series:
+  - {series: 'forgejo_backup_last_success_timestamp_seconds{instance="dkr03"}', values: '0x1700'}
+  alert_rule_test:
+  - {eval_time: 26h, alertname: ForgejoBackupStale, exp_alerts: []}
+  - eval_time: 27h
+    alertname: ForgejoBackupStale
+    exp_alerts:
+    - exp_labels: {severity: warning, category: backup, team: platform, instance: dkr03}
+      exp_annotations:
+        summary: "Резервная копия Forgejo устарела"
+        description: "Последний проверенный дамп Forgejo снят 1d 3h 0m 0s назад. Смотрите /var/log/forgejo-backup.log на dkr03."
+# Twelve repositories for two days, then eleven.
+- interval: 1m
+  input_series:
+  - {series: 'forgejo_backup_repositories{instance="dkr03"}', values: '12x2880 11x1440'}
+  alert_rule_test:
+  - {eval_time: 48h, alertname: ForgejoBackupRepositoriesDropped, exp_alerts: []}
+  - eval_time: 51h
+    alertname: ForgejoBackupRepositoriesDropped
+    exp_alerts:
+    - exp_labels: {severity: warning, category: backup, team: platform, instance: dkr03}
+      exp_annotations:
+        summary: "В дампе Forgejo стало меньше репозиториев"
+        description: "Сейчас 11, сутками раньше было больше. Удалён репозиторий или дамп неполный."
+# No off-site metric at all: fires after a day.
+- interval: 1h
+  input_series: []
+  alert_rule_test:
+  - eval_time: 25h
+    alertname: ForgejoOffsiteBackupMetricMissing
+    exp_alerts:
+    - exp_labels: {severity: warning, category: backup, team: platform}
+      exp_annotations:
+        summary: "Метрика внешней копии Forgejo пропала"
+        description: "Ни одной серии forgejo_backup_offsite_newest_dump_timestamp_seconds с debian01."

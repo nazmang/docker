@@ -131,3 +131,96 @@ groups:
     annotations:
       summary: "Метрика внешней копии Postgres пропала"
       description: "Ни одной серии pg_backup_offsite_newest_dump_timestamp_seconds с debian01. Пока это так, о внешней копии неизвестно ничего."
+
+###############################################################################
+# Backups of Forgejo on dkr03 (docker-forgejo/forgejo-backup.sh, nightly dump;
+# --restore-test on Sundays) and their off-site copy on debian01
+# (debian01/forgejo-offsite.sh). Forgejo is the only remote of a dozen
+# repositories; until 2026-11-30 it had no backup a person could read.
+#
+# Forgejo itself being down is covered by ServiceDown (job "forgejo").
+###############################################################################
+- name: forgejo_backups
+  rules:
+
+  - alert: ForgejoBackupStale
+    # Dump at 01:40 UTC daily; 26 hours = one missed night plus slack.
+    expr: time() - forgejo_backup_last_success_timestamp_seconds > 26 * 3600
+    for: 30m
+    labels:
+      severity: warning
+      category: backup
+      team: platform
+    annotations:
+      summary: "Резервная копия Forgejo устарела"
+      description: "Последний проверенный дамп Forgejo снят {{ $value | humanizeDuration }} назад. Смотрите /var/log/forgejo-backup.log на dkr03."
+
+  - alert: ForgejoBackupMetricMissing
+    expr: absent(forgejo_backup_last_success_timestamp_seconds)
+    for: 1d
+    labels:
+      severity: warning
+      category: backup
+      team: platform
+    annotations:
+      summary: "Метрика бэкапа Forgejo пропала"
+      description: "Ни одной серии forgejo_backup_last_success_timestamp_seconds. Либо forgejo-backup.sh не запускается, либо node-exporter на dkr03 не читает textfile-каталог."
+
+  - alert: ForgejoBackupRepositoriesDropped
+    # A dump that suddenly holds fewer repositories than the day before is a
+    # deleted repository or a broken dump; either is worth a look.
+    expr: forgejo_backup_repositories < max_over_time(forgejo_backup_repositories[2d] offset 1d)
+    for: 1h
+    labels:
+      severity: warning
+      category: backup
+      team: platform
+    annotations:
+      summary: "В дампе Forgejo стало меньше репозиториев"
+      description: "Сейчас {{ $value }}, сутками раньше было больше. Удалён репозиторий или дамп неполный."
+
+  - alert: ForgejoRestoreTestStale
+    expr: time() - forgejo_backup_restore_test_last_success_timestamp_seconds > 8 * 86400
+    for: 1h
+    labels:
+      severity: warning
+      category: backup
+      team: platform
+    annotations:
+      summary: "Восстановление Forgejo не проверялось больше недели"
+      description: "Последняя успешная проверка {{ $value | humanizeDuration }} назад. Смотрите /var/log/forgejo-backup.log на dkr03 (--restore-test)."
+
+  - alert: ForgejoRestoreTestMetricMissing
+    expr: absent(forgejo_backup_restore_test_last_success_timestamp_seconds)
+    for: 8d
+    labels:
+      severity: warning
+      category: backup
+      team: platform
+    annotations:
+      summary: "Метрика проверки восстановления Forgejo пропала"
+      description: "Ни одной серии forgejo_backup_restore_test_last_success_timestamp_seconds с dkr03."
+
+  - alert: ForgejoOffsiteBackupStale
+    # Newest dump HELD on debian01, as for Postgres: stale when the pull stops
+    # and when dkr03 stops dumping. Dump 01:40 UTC, pull ~05:45 UTC, plus a day.
+    expr: time() - forgejo_backup_offsite_newest_dump_timestamp_seconds > 30 * 3600
+    for: 1h
+    labels:
+      severity: warning
+      category: backup
+      team: platform
+    annotations:
+      summary: "Внешняя копия Forgejo отстаёт больше суток"
+      description: "Самый свежий дамп Forgejo на debian01 снят {{ $value | humanizeDuration }} назад. Смотрите journalctl -u forgejo-offsite на debian01."
+
+  - alert: ForgejoOffsiteBackupMetricMissing
+    expr: absent(forgejo_backup_offsite_newest_dump_timestamp_seconds)
+    for: 1d
+    labels:
+      severity: warning
+      category: backup
+      team: platform
+    annotations:
+      summary: "Метрика внешней копии Forgejo пропала"
+      description: "Ни одной серии forgejo_backup_offsite_newest_dump_timestamp_seconds с debian01."
