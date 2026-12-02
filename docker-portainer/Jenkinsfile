@@ -15,8 +15,8 @@ pipeline {
     stages {
         stage('Checkout') {
             steps {
-                git branch: 'master',
-                url: 'https://github.com/nazmang/docker.git'
+                // The job's own SCM: URL, branch and credentials live in the job, not here.
+                checkout scm
             }
         }
 
