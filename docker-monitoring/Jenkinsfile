@@ -1,4 +1,4 @@
-@Library('jenkins-telegram-notify') _
+@Library('platform-deploy-lib@main') _
 
 def deployExecuted = false
 
@@ -43,9 +43,6 @@ pipeline {
         // are immutable -- their names must change for new content to reach the
         // service. The commit sha does that automatically, so a config change
         // deploys exactly like a code change and cannot be half-applied.
-        // Telegram configre
-        TELEGRAM_BOT_TOKEN = credentials('telegramToken')
-        TELEGRAM_CHAT_ID = credentials('telegramChatid')  
         // Read-only Postgres password for Grafana's costs datasource is read in
         // 'Create Files' with withCredentials inside try/catch, NOT here:
         // credentials() in this block fails the whole run before an agent is
@@ -139,25 +136,15 @@ pipeline {
         success {
             script {
                 if (deployExecuted) {
-                    def message = "✅ <b>Monitoring Deploy Success</b>\n" +
-                                  "Job: ${env.JOB_NAME}\n" +
-                                  "Build: #${env.BUILD_NUMBER}\n" +
-                                  "Stack: ${env.DOCKER_STACK_NAME}\n" +
-                                  "URL: <a href=\"${env.BUILD_URL}\">Link</a>"
-                    telegram.sendMessage(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, message, 'HTML')
+                    ntfy.send("${env.JOB_NAME} #${env.BUILD_NUMBER}: deploy OK", "Stack: ${env.DOCKER_STACK_NAME}", 2, ['white_check_mark'])
                 } else {
-                    echo "Deploy stack was not executed, skipping Telegram notification."
+                    echo "Deploy stack was not executed, skipping notification."
                 }
             }
         }
         failure {
             script {
-                def message = "❌ <b>Monitoring Deploy Failed</b>\n" +
-                          "Job: ${env.JOB_NAME}\n" +
-                          "Build: #${env.BUILD_NUMBER}\n" +
-                          "Stack: ${env.DOCKER_STACK_NAME}\n" +
-                          "URL: <a href=\"${env.BUILD_URL}\">Link</a>"
-                telegram.sendMessage(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, message, 'HTML')
+                ntfy.send("${env.JOB_NAME} #${env.BUILD_NUMBER}: deploy FAILED", "Stack: ${env.DOCKER_STACK_NAME}", 4, ['x'])
             }
         }
         always {
