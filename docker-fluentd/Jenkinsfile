@@ -1,4 +1,4 @@
-@Library('jenkins-telegram-notify') _
+@Library('platform-deploy-lib@main') _
 
 def deployExecuted = false
 
@@ -12,9 +12,6 @@ pipeline {
         DOCKER_STACK_NAME = 'fluentd'
         DOCKER_COMPOSE_DIR = 'docker-fluentd' // Path to docker-compose.yml
         DOCKER_COMPOSE_FILE = 'docker-compose.yml' // Name of your main Docker Compose file
-        // Telegram configre
-        TELEGRAM_BOT_TOKEN = credentials('telegramToken')
-        TELEGRAM_CHAT_ID = credentials('telegramChatid')
         // OpenSearch password of the `fluentd` user, a Jenkins Secret text.
         // Until 2026-09-29 this read params.OS_PASSWORD, a parameter the
         // `parameters` block never declared (so a fresh run wrote
@@ -92,25 +89,15 @@ pipeline {
         success {
             script {
                 if (deployExecuted) {
-                    def message = '✅ <b>Fluentd Deploy Success</b>\n' +
-                                  "Job: ${env.JOB_NAME}\n" +
-                                  "Build: #${env.BUILD_NUMBER}\n" +
-                                  "Stack: ${env.DOCKER_STACK_NAME}\n" +
-                                  "URL: <a href=\"${env.BUILD_URL}\">Link</a>"
-                    telegram.sendMessage(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, message, 'HTML')
+                    ntfy.send("${env.JOB_NAME} #${env.BUILD_NUMBER}: deploy OK", "Stack: ${env.DOCKER_STACK_NAME}", 2, ['white_check_mark'])
                 } else {
-                    echo 'Deploy stack was not executed, skipping Telegram notification.'
+                    echo 'Deploy stack was not executed, skipping notification.'
                 }
             }
         }
         failure {
             script {
-                def message = '❌ <b>Fluentd Deploy Failed</b>\n' +
-                          "Job: ${env.JOB_NAME}\n" +
-                          "Build: #${env.BUILD_NUMBER}\n" +
-                          "Stack: ${env.DOCKER_STACK_NAME}\n" +
-                          "URL: <a href=\"${env.BUILD_URL}\">Link</a>"
-                telegram.sendMessage(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, message, 'HTML')
+                ntfy.send("${env.JOB_NAME} #${env.BUILD_NUMBER}: deploy FAILED", "Stack: ${env.DOCKER_STACK_NAME}", 4, ['x'])
             }
         }
         always {
