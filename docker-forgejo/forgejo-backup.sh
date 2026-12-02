@@ -16,6 +16,11 @@
 # never touches an unencrypted disk. It holds app.ini with the server's secret
 # keys -- treat a dump like the secrets it contains.
 #
+# `forgejo dump` leaves out the SSH host keys (/data/ssh). Without them a
+# restored server answers with new keys and every client that pinned the old
+# ones (ArgoCD known_hosts, Jenkins) refuses to fetch. They are appended to the
+# same archive under ssh/, so the off-site copy carries them too.
+#
 # The off-site copy is pulled by debian01 (forgejo-backup-serve.sh here,
 # ../debian01/forgejo-offsite.sh there), encrypted with age on arrival.
 #
@@ -74,17 +79,31 @@ do_backup() {
     local c; c=$(container)
     [[ -n "$c" ]] || { log "no running container for $SERVICE"; exit 1; }
 
-    local name out tmp
+    local name out tmp raw keys
     name="forgejo-$(date -u +%Y%m%d-%H%M).tar.gz"
     out="$DEST/$name"; tmp="$out.partial"
+    raw="$DEST/.$name.tar.partial"; keys="$DEST/.$name.ssh.partial"
+    # Nothing of this is for other users until the final chmod below.
+    umask 077
     # Logs, the search index and repo archives are rebuilt by Forgejo itself.
     # The SQL dump (forgejo-db.sql) is the consistent copy of the database; the
     # raw gitea.db next to it is taken while the server writes and is not used
     # on restore.
-    if ! "${DOCKER[@]}" exec -u git "$c" forgejo dump --file - --type tar.gz --quiet \
-            --skip-log --skip-index --skip-repo-archives > "$tmp"; then
-        log "forgejo dump failed"; rm -f "$tmp"; exit 1
+    # Plain tar first: the host keys are appended to it, then it is compressed.
+    if ! "${DOCKER[@]}" exec -u git "$c" forgejo dump --file - --type tar --quiet \
+            --skip-log --skip-index --skip-repo-archives > "$raw"; then
+        log "forgejo dump failed"; rm -f "$raw"; exit 1
     fi
+    # The host keys are root's 0600 files inside the container.
+    if ! "${DOCKER[@]}" exec -u 0 "$c" sh -c 'cd /data && tar -cf - ssh/ssh_host_*_key ssh/ssh_host_*_key.pub' > "$keys" \
+            || ! tar -Af "$raw" "$keys"; then
+        log "cannot add the ssh host keys"; rm -f "$raw" "$keys"; exit 1
+    fi
+    rm -f "$keys"
+    if ! gzip -c "$raw" > "$tmp"; then
+        log "compress failed"; rm -f "$raw" "$tmp"; exit 1
+    fi
+    rm -f "$raw"
     # A cut stream is still a file. Read it through and require the parts a
     # restore cannot do without.
     local listing
@@ -93,7 +112,8 @@ do_backup() {
     fi
     # Directory entries come without a trailing slash, so look for the files.
     local part
-    for part in '^forgejo-db\.sql$' '^app\.ini$' '^repos/[^/]+/[^/]+\.git/HEAD$'; do
+    for part in '^forgejo-db\.sql$' '^app\.ini$' '^repos/[^/]+/[^/]+\.git/HEAD$' \
+                '^ssh/ssh_host_ed25519_key$' '^ssh/ssh_host_ed25519_key\.pub$'; do
         grep -qE -- "$part" <<<"$listing" || { log "$name: nothing matches $part in the dump, discarded"; rm -f "$tmp"; exit 1; }
     done
     # Readable by the off-site account only (forgejo-backup-serve.sh), never world.
@@ -154,6 +174,11 @@ do_restore_test() {
     # `forgejo admin regenerate keys` on a real restore.
     install -d -m 700 "$WORK/data/git/.ssh"
     install -m 600 /dev/null "$WORK/data/git/.ssh/authorized_keys"
+    # Host keys: without them the copy would make new ones and the check below
+    # would prove nothing.
+    [[ -f "$WORK/unpack/ssh/ssh_host_ed25519_key" ]] || { log "no ssh host keys in $(basename "$dump")"; exit 1; }
+    mkdir -p "$WORK/data/ssh"
+    cp -a "$WORK/unpack/ssh/." "$WORK/data/ssh/"
     chown -R "$uid:$gid" "$WORK/data"
 
     # No ports, no network: the copy must not answer webhooks, mirror, or be
@@ -161,6 +186,9 @@ do_restore_test() {
     "${DOCKER[@]}" run -d --name "$name" --network none \
         -e USER_UID="$uid" -e USER_GID="$gid" -v "$WORK/data:/data" \
         --entrypoint sh "$image" -c 'sleep infinity' >/dev/null || { log "cannot start $image"; exit 1; }
+    # sshd runs as root and wants its host keys root's and private.
+    "${DOCKER[@]}" exec -u 0 "$name" sh -c 'chown -R 0:0 /data/ssh && chmod 700 /data/ssh && chmod 600 /data/ssh/*_key && chmod 644 /data/ssh/*.pub' \
+        || { log "cannot fix ssh host key ownership"; exit 1; }
     "${DOCKER[@]}" exec -i -u git "$name" sqlite3 /data/gitea/gitea.db < "$WORK/unpack/forgejo-db.sql" \
         || { log "SQL import failed"; exit 1; }
     local check
@@ -178,6 +206,17 @@ do_restore_test() {
         sleep 2
     done
     [[ -n "$ok" ]] || { log "restored server never became healthy"; "${DOCKER[@]}" logs --tail 30 "$name" >&2; exit 1; }
+    # The copy must answer ssh with the production host keys, not new ones.
+    local served prod
+    prod=$("${DOCKER[@]}" exec "$c" sh -c 'for f in /data/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done' | awk '{print $2}' | sort)
+    for _ in $(seq 1 15); do
+        served=$("${DOCKER[@]}" exec "$name" sh -c 'ssh-keyscan -T 3 -p 22 127.0.0.1 2>/dev/null | ssh-keygen -lf -' | awk '{print $2}' | sort)
+        [[ -n "$served" ]] && break
+        sleep 2
+    done
+    if [[ -z "$prod" || "$served" != "$prod" ]]; then
+        log "restored ssh host keys differ from production:"; diff <(echo "$prod") <(echo "$served") >&2; exit 1
+    fi
     # Hooks hold absolute paths of the old install; regenerate as on a real restore.
     "${DOCKER[@]}" exec -u git "$name" forgejo admin regenerate hooks >/dev/null 2>&1 \
         || { log "regenerate hooks failed"; exit 1; }
@@ -200,7 +239,7 @@ do_restore_test() {
     [[ $bad -eq 0 ]] || exit 1
 
     local took=$(( $(date +%s) - started ))
-    log "restore test ok: $(basename "$dump"), $n repositories, ${took}s"
+    log "restore test ok: $(basename "$dump"), $n repositories, ssh host keys match, ${took}s"
     metric forgejo_backup_restore_test.prom \
         forgejo_backup_restore_test_last_success_timestamp_seconds "$(date +%s)" "Time the newest dump was last restored and checked." \
         forgejo_backup_restore_test_repositories "$n" "Repositories that passed fsck in that restore." \

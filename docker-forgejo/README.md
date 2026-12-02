@@ -8,15 +8,17 @@ without it mounted the service does not start.
 
 | Layer | Where | When | Catches | Kept |
 |---|---|---|---|---|
-| `forgejo-backup.sh` — `forgejo dump` streamed out of the container, archive read through and checked for the database, `app.ini` and repositories | dkr03, `/srv/forgejo/backups` (same encrypted volume) | daily 01:40 UTC | a deleted repository, a bad upgrade, yesterday's state | 7 |
-| `forgejo-backup.sh --restore-test` — the newest dump goes into a throwaway Forgejo of the same image with no network; SQL import, `integrity_check`, server healthy, every repository in the database present on disk and passing `git fsck` | dkr03 | Sundays 02:20 UTC | a dump that is a valid archive but does not come back | — |
+| `forgejo-backup.sh` — `forgejo dump` streamed out of the container, SSH host keys appended under `ssh/`, archive read through and checked for the database, `app.ini`, repositories and the host keys | dkr03, `/srv/forgejo/backups` (same encrypted volume) | daily 01:40 UTC | a deleted repository, a bad upgrade, yesterday's state | 7 |
+| `forgejo-backup.sh --restore-test` — the newest dump goes into a throwaway Forgejo of the same image with no network; SQL import, `integrity_check`, server healthy, the copy's sshd serves the same host keys as production, every repository in the database present on disk and passing `git fsck` | dkr03 | Sundays 02:20 UTC | a dump that is a valid archive but does not come back | — |
 | `debian01/forgejo-offsite.sh` — pull every dump to debian01, encrypted with age | debian01 (home), `/big_pool/forgejo-offsite` | daily 07:45 Sofia | losing dkr03, its disk, or the Hetzner site | 30 days |
 
 Proxmox Backup also takes the dkr03 disk, but that is LUKS ciphertext: it needs
 Tang or the passphrase, and has never been restored. Do not count on it.
 
 What a dump leaves out on purpose: logs, the search index and repository
-archives (Forgejo rebuilds them). It contains `app.ini` with the server's secret
+archives (Forgejo rebuilds them). `forgejo dump` itself also leaves out the SSH
+host keys (`/data/ssh`); the script adds them, because clients pin them (ArgoCD
+`known_hosts`, Jenkins) and a server with new keys is refused by all of them. It contains `app.ini` with the server's secret
 keys, so a dump is as sensitive as those keys: local copies are 0640
 `root:forgejooffsite` on the encrypted volume, off-site copies are age-encrypted.
 
@@ -40,11 +42,19 @@ Into the running dkr03, from the newest local dump (as root):
         codeberg.org/forgejo/forgejo:$FORGEJO_TAG /data/gitea/gitea.db < "$W"/forgejo-db.sql
     # not in the dump; if the image creates it, it is root's and Forgejo dies on start
     install -d -m 700 /srv/forgejo/data/git/.ssh; install -m 600 /dev/null /srv/forgejo/data/git/.ssh/authorized_keys
-    chown -R 1000:1000 /srv/forgejo/data; rm -rf "$W"
+    chown -R 1000:1000 /srv/forgejo/data
+    # host keys back before the first start, or the image makes new ones (root's, private)
+    install -d -m 700 /srv/forgejo/data/ssh; cp -a "$W"/ssh/. /srv/forgejo/data/ssh/
+    chown -R 0:0 /srv/forgejo/data/ssh; chmod 600 /srv/forgejo/data/ssh/*_key; rm -rf "$W"
     docker service scale forgejo_forgejo=1
+    # must match the fingerprints pinned in ArgoCD known_hosts; if not, stop here
+    ssh-keyscan -p 2222 127.0.0.1 2>/dev/null | ssh-keygen -lf -
     C=$(docker ps -q --filter label=com.docker.swarm.service.name=forgejo_forgejo)
     docker exec -u git "$C" forgejo admin regenerate hooks
     docker exec -u git "$C" forgejo admin regenerate keys
+
+Dumps made before 02.12.2026 have no `ssh/`: restoring one gives new host keys,
+and every client's `known_hosts` has to be updated by hand.
 
 The raw `gitea.db` in the dump is copied while the server writes; the SQL dump
 next to it is the consistent one, so the database is rebuilt from that.
