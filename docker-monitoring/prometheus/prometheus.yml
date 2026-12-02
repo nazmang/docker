@@ -188,6 +188,14 @@ scrape_configs:
     static_configs:
       - targets: ["zabbix_postgres-exporter:9187"]
 
+  # Forgejo (docker-forgejo), on monitoring_net. /metrics is open inside the
+  # overlay (no token set); up == 0 raises ServiceDown.
+  - job_name: "forgejo"
+    scrape_interval: 60s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["forgejo_forgejo:3000"]
+
   - job_name: "jenkins"
     scrape_interval: 30s
     scrape_timeout: 5s
