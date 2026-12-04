@@ -52,9 +52,8 @@ groups:
           description: "Last dump {{ $value | humanizeDuration }} ago. See journalctl -u pg-dump-offsite on pg01."
 
       - alert: Pg01DumpTooSmall
-        # 300 B while appdb is empty; raise to 1024 together with MIN_BYTES
-        # in pg-dump-offsite.service after the data move.
-        expr: pg_dump_last_size_bytes{instance="pg01"} < 300
+        # Same threshold as MIN_BYTES in pg-dump-offsite.service on pg01.
+        expr: pg_dump_last_size_bytes{instance="pg01"} < 1024
         for: 10m
         labels:
           severity: warning
